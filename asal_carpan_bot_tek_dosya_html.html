@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Asal Çarpan Hesaplayan Bot</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--accent:#60a5fa;--muted:#9aa7b2;--glass:rgba(255,255,255,0.03)}
+    html,body{height:100%;margin:0;font-family:Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial}
+    body{background:linear-gradient(180deg,#071021 0%, #0b1220 100%);color:#e6eef6;display:flex;align-items:center;justify-content:center;padding:24px}
+    .card{width:100%;max-width:840px;background:var(--card);border-radius:12px;padding:20px;box-shadow:0 8px 30px rgba(2,6,23,0.6);backdrop-filter: blur(6px)}
+    h1{margin:0 0 6px;font-size:20px}
+    p.lead{margin:0 0 18px;color:var(--muted)}
+
+    .row{display:flex;gap:12px;flex-wrap:wrap}
+    input[type=text]{flex:1;padding:12px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:var(--glass);color:inherit;font-size:15px}
+    button{padding:10px 14px;border-radius:8px;border:none;background:var(--accent);color:#04263b;font-weight:600;cursor:pointer}
+    button.ghost{background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--muted)}
+
+    .output{margin-top:16px;padding:14px;border-radius:8px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));min-height:120px}
+    .big{font-size:20px;font-weight:700}
+    .small{color:var(--muted);font-size:13px}
+    pre{white-space:pre-wrap;margin:8px 0 0;padding:12px;background:rgba(0,0,0,0.25);border-radius:8px}
+
+    .tree{margin-top:8px}
+    ul.tree{list-style:none;padding-left:18px;margin:6px 0}
+    ul.tree li{padding:6px 0}
+
+    footer{margin-top:14px;color:var(--muted);font-size:13px}
+
+    @media (max-width:640px){.row{flex-direction:column}button{width:100%}}
+  </style>
+</head>
+<body>
+  <div class="card" role="main">
+    <h1>Asal Çarpan Bot</h1>
+    <p class="lead">Bir tam sayı gir — bot asal çarpanlarını hesaplayıp adım adım gösterir. Büyük sayılar için <code>BigInt</code> kullanılır.</p>
+
+    <div class="row">
+      <input id="inputN" type="text" placeholder="Örnek: 45 veya 2^60 - 1 (normal formda yazınız)" aria-label="Sayı girin" />
+      <button id="btnCalc">Hesapla</button>
+      <button id="btnClear" class="ghost">Temizle</button>
+    </div>
+
+    <div class="output" id="output" aria-live="polite">
+      <div class="small">Henüz bir sayı girilmedi.</div>
+    </div>
+
+    <footer>Otomatik asal test: küçük asal bölmelerle başlar; sonuçlar <strong>3 × 3 × 5</strong> gibi gösterilir.</footer>
+  </div>
+
+  <script>
+    // Kullanıcı girdisini BigInt'e güvenli şekilde parse eden yardımcı
+    function parseInputToBigInt(s) {
+      s = s.trim();
+      if (!s) throw new Error('Boş giriş');
+      // Sık kullanılan formülleri destekleme: eğer kullanıcı 2^60 gibi yazdıysa hesaplayalım
+      if (/^\d+\^\d+$/i.test(s)){
+        const [a,b] = s.split('^').map(Number);
+        return BigInt(a) ** BigInt(b);
+      }
+      // Eğer içinde boşluk ya da '-' varsa ve bir ifade görünüyorsa denemeye çalış
+      // Default: saf integer bekle
+      // Temizle: bin, hex gibi prefixleri destekle
+      if (/^0b[01]+$/i.test(s)) return BigInt(s);
+      if (/^0x[0-9a-f]+$/i.test(s)) return BigInt(s);
+      // normal decimal
+      if (/^-?\d+$/.test(s)) return BigInt(s);
+      // try eval for arithmetic expressions but safely: only digits and ops allowed
+      if (/^[0-9\s\+\-\*\/\^\(\)]+$/.test(s)){
+        // caret ^ kullanıcı için üs anlamında; js pow için **
+        const expr = s.replace(/\^/g, '**');
+        try{
+          // eslint-disable-next-line no-eval
+          const val = eval(expr);
+          if (typeof val === 'number' && Number.isInteger(val)) return BigInt(val);
+        } catch(e){}
+      }
+      throw new Error('Desteklenmeyen giriş — lütfen tam sayı girin. Ör: 45 veya 2^10');
+    }
+
+    // Asal çarpanlara ayırma (basit yöntem): küçük asal bölmeler -> trial division
+    // BigInt ile çalışır. Orta büyüklükte sayılar için yeterli.
+    function primeFactors(nBig) {
+      let n = nBig < 0n ? -nBig : nBig;
+      if (n < 2n) return {original: nBig, factors: []};
+      const factors = [];
+
+      // handle 2
+      while (n % 2n === 0n) { factors.push(2n); n /= 2n; }
+      // odd divisors
+      let f = 3n;
+      const maxIter = 10000000; // safety
+      let iter = 0;
+
+      while (f * f <= n) {
+        while (n % f === 0n) { factors.push(f); n /= f; }
+        f += 2n;
+        iter++;
+        if (iter > maxIter) break; // prevent infinite loop on extremely large numbers
+      }
+      if (n > 1n) factors.push(n);
+      return {original: nBig, factors};
+    }
+
+    // Kullanıcıya gösterim: çarpan listesi -> kuvvet gösterimi
+    function factorsToPowerString(factors) {
+      if (!factors.length) return '—';
+      const map = new Map();
+      for (const f of factors) {
+        const k = f.toString();
+        map.set(k, (map.get(k) || 0) + 1);
+      }
+      const parts = [];
+      for (const [p, cnt] of map.entries()) {
+        parts.push(cnt === 1 ? p : `${p}^${cnt}`);
+      }
+      return parts.join(' × ');
+    }
+
+    // Ağaç şeklinde gösterim (basit nested list)
+    function buildFactorTreeHTML(orig, factors) {
+      if (factors.length === 0) return `<div class="small">${orig} için asal çarpan yok (n &lt; 2)</div>`;
+      let html = `<div class="big">${orig.toString()}</div>`;
+      html += `<div class="small">Asal çarpanların birleşimi: ${factorsToPowerString(factors)}</div>`;
+      html += `<div class="tree"><ul class="tree">`;
+      // basit: faktörleri soldan sağa iki parçaya ayırıp ağaç göster
+      function nodeList(arr) {
+        if (arr.length === 1) return `<li>${arr[0].toString()}</li>`;
+        const left = arr.slice(0, Math.ceil(arr.length/2));
+        const right = arr.slice(Math.ceil(arr.length/2));
+        let s = '<li>' + left.reduce((a,b)=>a+'×'+b.toString(), '') + '<ul>';
+        s += '<li>' + left.map(x=>x.toString()).join(' × ') + '</li>';
+        s += '<li>' + right.map(x=>x.toString()).join(' × ') + '</li>';
+        s += '</ul></li>';
+        return s;
+      }
+      // Daha okunaklı şekilde: sadece düz liste gösterelim
+      html += '<li>Faktörler: ' + factors.map(x=>x.toString()).join(' × ') + '</li>';
+      html += '</ul></div>';
+      return html;
+    }
+
+    // Event handlers
+    const input = document.getElementById('inputN');
+    const out = document.getElementById('output');
+    const btn = document.getElementById('btnCalc');
+    const btnClear = document.getElementById('btnClear');
+
+    btn.addEventListener('click', ()=>{
+      const s = input.value;
+      try{
+        const n = parseInputToBigInt(s);
+        if (n === 0n) { out.innerHTML = '<div class="small">0 için asal çarpan tanımlı değil.</div>'; return; }
+        out.innerHTML = '<div class="small">Hesaplanıyor…</div>';
+        // Hesaplamayı küçük gecikmeyle yapıp UI'yi donmayı azalt
+        setTimeout(()=>{
+          const res = primeFactors(n);
+          const html = buildFactorTreeHTML(res.original, res.factors);
+          out.innerHTML = html + `<pre>Liste: [${res.factors.map(x=>x.toString()).join(', ')}]</pre>`;
+        }, 10);
+      } catch (err) {
+        out.innerHTML = `<div class="small" style="color:#ffb4b4">Hata: ${err.message}</div>`;
+      }
+    });
+
+    btnClear.addEventListener('click', ()=>{ input.value = ''; out.innerHTML = '<div class="small">Temizlendi.</div>'; input.focus(); });
+
+    // Enter tuşu ile hesapla
+    input.addEventListener('keydown', (e)=>{ if (e.key === 'Enter') btn.click(); });
+
+    // Demo: örnek placeholder tıklanabilir
+    input.addEventListener('dblclick', ()=>{ input.value = '45'; });
+  </script>
+</body>
+</html>
